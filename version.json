@@ -1,0 +1,16 @@
+{
+  "version": "2.1.0",
+  "versionCode": 210,
+  "releaseDate": "2027-01-01",
+  "minSupportedVersion": "2.0.0",
+  "changelog": [
+    "Düşman tankları ve Boss'un Karargah'a ateş edememe (menzil) hatası düzeltildi",
+    "Tank imha olduğunda asker taburu ve savunma kulelerinin donma hatası giderildi",
+    "FPS'ten bağımsız (dt tabanlı) oyun fiziği eklendi (60Hz/120Hz/144Hz uyumlu)",
+    "Statik harita önbellekleme (offscreen canvas) ve akıllı UI güncellemesi ile performans artırıldı",
+    "Çok oyunculu perspektif dönüşümü, hedef hasar kuyruğu ve akıcı konum enterpolasyonu düzeltildi",
+    "30. harita zafer ekranı, ses sınırlama, eksik CSS sınıfları ve otomatik güncelleme denetimi eklendi"
+  ],
+  "downloadUrl": "https://github.com/ramazan1428/TAKTIK/releases/latest",
+  "webUrl": "https://ramazan1428.github.io/TAKTIK/"
+}

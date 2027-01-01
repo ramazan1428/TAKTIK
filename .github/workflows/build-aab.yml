@@ -23,39 +23,75 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Initialize Capacitor & Android Project
+      - name: Initialize Capacitor, AdMob & Android Project
         run: |
           mkdir -p www
           cp index.html www/index.html
+          cp version.json www/version.json
+          [ -f app-ads.txt ] && cp app-ads.txt www/app-ads.txt || true
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-community/admob@6
           npx cap init "Sehir Savunmasi" "com.komutan.sehirsavunmasi" --web-dir www
           npx cap add android
+          npx cap sync android
 
-      - name: Lock Landscape Orientation & Internet Permission
+      - name: Sync Android Version, Orientation & AdMob Manifest
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' $MANIFEST
-          grep -q "android.permission.INTERNET" $MANIFEST || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' $MANIFEST
+          GRADLE="android/app/build.gradle"
+          APP_VER=$(node -p "require('./version.json').version")
+          APP_CODE=$(node -p "require('./version.json').versionCode")
+          sed -i "s/versionCode [0-9]\+/versionCode ${APP_CODE}/" "$GRADLE"
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VER}\"/" "$GRADLE"
+          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' "$MANIFEST"
+          grep -q "android.permission.INTERNET" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' "$MANIFEST"
+          grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/' "$MANIFEST"
+          grep -q "com.google.android.gms.permission.AD_ID" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="com.google.android.gms.permission.AD_ID" \/>\n    <application/' "$MANIFEST"
+          grep -q "com.google.android.gms.ads.APPLICATION_ID" "$MANIFEST" || sed -i 's|</application>|        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-1158374615891840~3400271994" />\n    </application>|' "$MANIFEST"
 
-      - name: Generate Release Keystore
+      - name: Prepare Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          keytool -genkey -v -keystore release-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias komutan_key -storepass Komutan2026! -keypass Komutan2026! -dname "CN=Komutan, OU=Game, O=SehirSavunmasi, L=Istanbul, S=Istanbul, C=TR"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release-key.jks
+            echo "SIGNING_MODE=production" >> "$GITHUB_ENV"
+          else
+            echo "::warning::GitHub Secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) tanimli degil; yalnizca test amacli gecici keystore olusturuluyor. Play Store guncellemeleri icin sabit keystore'u GitHub Secrets'a ekleyin."
+            TEMP_PASS=$(openssl rand -hex 16)
+            keytool -genkey -v -keystore release-key.jks -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias komutan_temp_key -storepass "$TEMP_PASS" -keypass "$TEMP_PASS" \
+              -dname "CN=Komutan, OU=Game, O=SehirSavunmasi, L=Istanbul, S=Istanbul, C=TR"
+            echo "TEMP_STORE_PASS=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Signed AAB
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd android
-          ./gradlew bundleRelease \
-            -Pandroid.injected.signing.store.file=$(pwd)/../release-key.jks \
-            -Pandroid.injected.signing.store.password=Komutan2026! \
-            -Pandroid.injected.signing.key.alias=komutan_key \
-            -Pandroid.injected.signing.key.password=Komutan2026!
+          if [ "$SIGNING_MODE" = "production" ]; then
+            ./gradlew bundleRelease \
+              -Pandroid.injected.signing.store.file=$(pwd)/../release-key.jks \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+          else
+            ./gradlew bundleRelease \
+              -Pandroid.injected.signing.store.file=$(pwd)/../release-key.jks \
+              -Pandroid.injected.signing.store.password="$TEMP_STORE_PASS" \
+              -Pandroid.injected.signing.key.alias="komutan_temp_key" \
+              -Pandroid.injected.signing.key.password="$TEMP_STORE_PASS"
+          fi
 
-      - name: Upload AAB and Keystore Artifacts
+      - name: Upload Signed AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PlayStore-Paket-ve-Anahtar
-          path: |
-            android/app/build/outputs/bundle/release/app-release.aab
-            release-key.jks
-            
+          name: PlayStore-AAB-Paketi
+          path: android/app/build/outputs/bundle/release/app-release.aab
