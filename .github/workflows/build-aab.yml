@@ -1,9 +1,12 @@
-name: Build Signed Play Store AAB
+name: Build Signed Android AAB & APK
 
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -41,6 +44,8 @@ jobs:
           GRADLE="android/app/build.gradle"
           APP_VER=$(node -p "require('./version.json').version")
           APP_CODE=$(node -p "require('./version.json').versionCode")
+          echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
+          echo "APP_CODE=${APP_CODE}" >> "$GITHUB_ENV"
           sed -i "s/versionCode [0-9]\+/versionCode ${APP_CODE}/" "$GRADLE"
           sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VER}\"/" "$GRADLE"
           sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' "$MANIFEST"
@@ -69,7 +74,7 @@ jobs:
             echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Signed AAB
+      - name: Build Signed AAB and APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -77,21 +82,81 @@ jobs:
         run: |
           cd android
           if [ "$SIGNING_MODE" = "production" ]; then
-            ./gradlew bundleRelease \
-              -Pandroid.injected.signing.store.file=$(pwd)/../release-key.jks \
+            ./gradlew bundleRelease assembleRelease \
+              -Pandroid.injected.signing.store.file="$(pwd)/../release-key.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
           else
-            ./gradlew bundleRelease \
-              -Pandroid.injected.signing.store.file=$(pwd)/../release-key.jks \
+            ./gradlew bundleRelease assembleRelease \
+              -Pandroid.injected.signing.store.file="$(pwd)/../release-key.jks" \
               -Pandroid.injected.signing.store.password="$TEMP_STORE_PASS" \
               -Pandroid.injected.signing.key.alias="komutan_temp_key" \
               -Pandroid.injected.signing.key.password="$TEMP_STORE_PASS"
           fi
 
+      - name: Collect and Verify Release Packages
+        run: |
+          mkdir -p dist
+          AAB_FILE=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1)
+          APK_FILE=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          test -n "$AAB_FILE" || { echo "AAB output not found"; exit 1; }
+          test -n "$APK_FILE" || { echo "APK output not found"; exit 1; }
+          cp "$AAB_FILE" "dist/SehirSavunmasi-v${APP_VER}.aab"
+          cp "$APK_FILE" "dist/SehirSavunmasi-v${APP_VER}.apk"
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify "dist/SehirSavunmasi-v${APP_VER}.apk"
+          fi
+          ls -lh dist/
+
       - name: Upload Signed AAB Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PlayStore-AAB-Paketi
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          path: dist/SehirSavunmasi-v*.aab
+
+      - name: Upload Signed APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-APK-Paketi
+          path: dist/SehirSavunmasi-v*.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VER}"
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            const lines = [
+              `## Şehir Savunması v${v.version}`,
+              "",
+              "### İndirme Dosyaları",
+              `- **Android Telefon Kurulumu (.apk):** \`SehirSavunmasi-v${v.version}.apk\` dosyasını indirip doğrudan Android cihazınıza kurabilirsiniz.`,
+              `- **Google Play Console (.aab):** \`SehirSavunmasi-v${v.version}.aab\``,
+              `- **Tarayıcıda Oyna:** ${v.webUrl}`,
+              "",
+              "### Yenilikler",
+              ...(v.changelog || []).map(item => `- ${item}`)
+            ];
+            fs.writeFileSync("release-notes.md", lines.join("\n") + "\n");
+          '
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/SehirSavunmasi-v${APP_VER}.apk" \
+              "dist/SehirSavunmasi-v${APP_VER}.aab" \
+              --clobber
+            gh release edit "$TAG" \
+              --title "Şehir Savunması ${TAG}" \
+              --notes-file release-notes.md \
+              --latest
+          else
+            gh release create "$TAG" \
+              "dist/SehirSavunmasi-v${APP_VER}.apk" \
+              "dist/SehirSavunmasi-v${APP_VER}.aab" \
+              --title "Şehir Savunması ${TAG}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
